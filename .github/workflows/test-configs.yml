@@ -3,11 +3,14 @@ name: Jet Config Tester
 on:
   workflow_dispatch:
   schedule:
-    # every hour, on the hour
-    - cron: '0 * * * *'
+    # Backup trigger only, at an off-peak minute (":00" is the most delayed/dropped slot).
+    # The main loop is self-chaining: each run starts the next one in its last step,
+    # so a dropped or delayed schedule no longer stops the tester for hours.
+    - cron: '23 * * * *'
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: jet-config-tester
@@ -16,12 +19,17 @@ concurrency:
 jobs:
   test-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      # Minimum time between the START of two runs (keeps the hourly cadence).
+      RUN_INTERVAL_MINUTES: '60'
     steps:
+      - name: Record start time
+        run: echo "RUN_START=$(date +%s)" >> "$GITHUB_ENV"
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - name: Install dependencies
@@ -38,7 +46,7 @@ jobs:
           chmod +x bin/xray
           bin/xray version
       - name: Restore state (sent / failed history)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: state
           key: jet-state-${{ github.run_id }}-${{ github.run_attempt }}
@@ -56,7 +64,20 @@ jobs:
         run: python publish.py
       - name: Save state
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: state
           key: jet-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Chain next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Wait until RUN_INTERVAL_MINUTES have passed since this run started
+          # (also prevents a tight loop if a run crashes immediately).
+          TARGET=$((RUN_START + RUN_INTERVAL_MINUTES * 60))
+          NOW=$(date +%s)
+          if [ "$NOW" -lt "$TARGET" ]; then
+            sleep $((TARGET - NOW))
+          fi
+          gh workflow run test-configs.yml -R "${{ github.repository }}" --ref "${{ github.ref_name }}"
