@@ -7,15 +7,29 @@ import requests
 
 from common import config_id, load_json, prune, save_json, state_path
 
+# Priority 1: Iran-specific sources (each has its own tag, shown as #TAG in the
+# config name). Used first in every run.
+# "ordered": the file is already ranked (fastest first), so it is not shuffled.
+IRAN_SOURCES = [
+    {"name": "OpenRay-Iran", "tag": "IR", "ordered": True, "urls": [
+        "https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output_iran/iran_top100_checked.txt",
+        "https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output_iran/mci_top100.txt",
+        "https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output_iran/irancell_top100.txt",
+        "https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output_iran/tci_top100.txt",
+        "https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output_iran/others_top100.txt"]},
+    {"name": "hamedcode-port-based", "tag": "HC", "ordered": True, "urls": [
+        "https://raw.githubusercontent.com/hamedcode/port-based-v2ray-configs/main/sub/top100.txt"]},
+]
+
+# Priority 2: tried only in a run where no Iran-specific config passed.
 SOURCES = [
-    # "ordered": the file is already ranked (fastest first), so it is not shuffled.
     {"name": "0xRadikal-Free-v2ray-Configs", "tag": "RK", "ordered": True, "urls": [
         "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/top100.txt",
         "https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/verified/configs.txt"]},
 ]
 
-# Fallback sources: NOT used while the primary SOURCES above produce passing
-# configs. They are tried only in a run where no primary config passed the test.
+# Priority 3: tried only in a run where neither the Iran sources nor SOURCES
+# produced a passing config.
 FALLBACK_SOURCES = [
     {"name": "mehrtat-vless-collector", "tag": "ME", "urls": [
         "https://raw.githubusercontent.com/mehrtat/vless-collector/main/vless.txt"]},
@@ -515,16 +529,21 @@ def main():
         if isinstance(entry, dict) and now - entry.get("ts", 0) < GEO_TTL_SECONDS:
             GEO_CACHE[ip] = entry
 
-    stage = run_stage("primary", SOURCES, failed, stats, now)
-    passed, tested, tcp_dead = stage["passed"], stage["tested"], stage["tcp_dead"]
-
-    # Fallback sources only when nothing from the primary sources passed.
-    if not passed and FALLBACK_SOURCES:
-        print("No config from the primary sources passed -> trying the fallback sources.")
-        fallback = run_stage("fallback", FALLBACK_SOURCES, failed, stats, now)
-        passed += fallback["passed"]
-        tested += fallback["tested"]
-        tcp_dead += fallback["tcp_dead"]
+    # Sources are tried in priority order; the next tier runs only when
+    # nothing from the previous tiers passed.
+    tiers = [("iran", IRAN_SOURCES), ("primary", SOURCES), ("fallback", FALLBACK_SOURCES)]
+    passed, tested, tcp_dead = [], 0, 0
+    for name, sources in tiers:
+        if passed:
+            break
+        if not sources:
+            continue
+        if name != tiers[0][0]:
+            print(f"No config passed so far -> trying the '{name}' sources.")
+        stage = run_stage(name, sources, failed, stats, now)
+        passed += stage["passed"]
+        tested += stage["tested"]
+        tcp_dead += stage["tcp_dead"]
 
     # Persist results and state.
     with open(RESULT_FILE, "w", encoding="utf-8") as f:
