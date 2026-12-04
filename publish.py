@@ -10,11 +10,15 @@ from common import config_id, load_json, prune, save_json, state_path
 RESULT_FILE = "passed_configs.json"
 SENT_FILE = state_path("sent.json")
 TEASER_FILE = state_path("teaser.json")
+LAST_PUBLISH_FILE = state_path("last_publish.json")
 
 # A config that was already published is not sent again for this many hours.
 SENT_TTL_HOURS = float(os.environ.get("SENT_TTL_HOURS", "10"))
 # Minutes between the teaser message and the configs.
 TEASER_DELAY_MINUTES = float(os.environ.get("TEASER_DELAY_MINUTES", "5"))
+# Minimum minutes between two publications. Extra runs (e.g. the backup cron)
+# inside this window test configs but publish nothing.
+MIN_PUBLISH_GAP_MINUTES = float(os.environ.get("MIN_PUBLISH_GAP_MINUTES", "110"))
 
 APPS_SCRIPT_URL = os.environ.get("APPS_SCRIPT_URL")
 APPS_SCRIPT_SECRET = os.environ.get("APPS_SCRIPT_SECRET")
@@ -107,6 +111,12 @@ def main():
         print("ERROR: Test results file not found.")
         sys.exit(1)
 
+    last_pub = load_json(LAST_PUBLISH_FILE, {}).get("ts", 0)
+    since = (time.time() - last_pub) / 60
+    if since < MIN_PUBLISH_GAP_MINUTES:
+        print(f"Last publication was {since:.0f} min ago (< {MIN_PUBLISH_GAP_MINUTES:g}). Skipping.")
+        return
+
     with open(RESULT_FILE, "r", encoding="utf-8") as file:
         results = json.load(file)
 
@@ -181,6 +191,7 @@ def main():
         for config in new_configs:
             sent[config_id(config)] = sent_at
         save_json(SENT_FILE, sent)
+        save_json(LAST_PUBLISH_FILE, {"ts": sent_at})
 
         print("Publication request completed.")
         print("Passing configurations:", result.get("received", 0))
