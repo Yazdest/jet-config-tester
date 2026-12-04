@@ -1,1 +1,85 @@
+name: Jet Config Tester
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Backup trigger only, at an off-peak minute (":00" is the most delayed/dropped slot).
+    # The main loop is self-chaining: each run starts the next one in its last step,
+    # so a dropped or delayed schedule no longer stops the tester for hours.
+    - cron: '23 */2 * * *'
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: jet-config-tester
+  cancel-in-progress: false
+
+jobs:
+  test-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170   # must stay above RUN_INTERVAL_MINUTES, or the chain step never runs
+    env:
+      # Minimum time between the START of two runs (one run / publication every 2 hours).
+      RUN_INTERVAL_MINUTES: '120'
+    steps:
+      - name: Record start time
+        run: echo "RUN_START=$(date +%s)" >> "$GITHUB_ENV"
+      - name: Checkout repository
+        uses: actions/checkout@v5
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests "requests[socks]"
+      - name: Download pinned Xray Core 26.2.6
+        run: |
+          mkdir -p bin
+          curl -L --fail --retry 3 \
+            https://github.com/XTLS/Xray-core/releases/download/v26.2.6/Xray-linux-64.zip \
+            -o xray.zip
+          unzip -o xray.zip -d bin
+          chmod +x bin/xray
+          bin/xray version
+      - name: Restore state (sent / failed history)
+        uses: actions/cache/restore@v5
+        with:
+          path: state
+          key: jet-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            jet-state-
+      - name: Test configurations
+        run: python tester.py
+      - name: Publish passing configurations
+        if: success()
+        env:
+          APPS_SCRIPT_URL: ${{ secrets.APPS_SCRIPT_URL }}
+          APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
+          SENT_TTL_HOURS: '10'
+          TEASER_DELAY_MINUTES: '5'
+          MIN_PUBLISH_GAP_MINUTES: '110'
+        run: python publish.py
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: state
+          key: jet-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Chain next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Wait until RUN_INTERVAL_MINUTES have passed since this run started
+          # (also prevents a tight loop if a run crashes immediately).
+          TARGET=$((RUN_START + RUN_INTERVAL_MINUTES * 60))
+          NOW=$(date +%s)
+          if [ "$NOW" -lt "$TARGET" ]; then
+            sleep $((TARGET - NOW))
+          fi
+          gh workflow run test-configs.yml -R "${{ github.repository }}" --ref "${{ github.ref_name }}"
 
