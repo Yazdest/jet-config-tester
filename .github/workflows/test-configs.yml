@@ -6,7 +6,7 @@ on:
     # Backup trigger only, at an off-peak minute (":00" is the most delayed/dropped slot).
     # The main loop is self-chaining: each run starts the next one in its last step,
     # so a dropped or delayed schedule no longer stops the tester for hours.
-    - cron: '23 * * * *'
+    - cron: '23 */2 * * *'
 
 permissions:
   contents: read
@@ -19,10 +19,10 @@ concurrency:
 jobs:
   test-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 170   # must stay above RUN_INTERVAL_MINUTES, or the chain step never runs
     env:
-      # Minimum time between the START of two runs (keeps the hourly cadence).
-      RUN_INTERVAL_MINUTES: '60'
+      # Minimum time between the START of two runs (one run / publication every 2 hours).
+      RUN_INTERVAL_MINUTES: '120'
     steps:
       - name: Record start time
         run: echo "RUN_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -61,6 +61,7 @@ jobs:
           APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
           SENT_TTL_HOURS: '10'
           TEASER_DELAY_MINUTES: '5'
+          MIN_PUBLISH_GAP_MINUTES: '110'
         run: python publish.py
       - name: Save state
         if: always()
